@@ -34,7 +34,7 @@
     "@google-cloud/artifact-registry": "^5.0.0",
     "@octokit/plugin-retry": "^8.1.0",
     "@octokit/plugin-throttling": "^11.0.0",
-    "arktype": "2.2.9",
+    "arktype": "3.0.4",
     "async": "^3.2.5",
     "lodash": "^4.17.21",
     "lru-cache": "^11.0.0",
