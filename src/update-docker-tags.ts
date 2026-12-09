@@ -1,6 +1,7 @@
 import { min } from "lodash";
 import * as yaml from "yaml";
 import { DockerRegistryClient } from "./artifactRegistry.js";
+import { GitHubClient } from "./github.js";
 import {
   ScalarTokenWriter,
   getStringAndScalarTokenFromMap,
@@ -17,11 +18,21 @@ interface Trackable {
   tag: string;
   tagScalarTokenWriter: ScalarTokenWriter;
   trackRange: yaml.Range | null | undefined;
+  repoURL: string | null;
+}
+
+/**
+ * Returns the git commit that a tag like `main---0012345-2026.12-gabcdef` was
+ * built from, or null if the tag doesn't end in `-g<commit>`.
+ */
+export function gitCommitFromDockerTag(tag: string): string | null {
+  return tag.match(/-g([0-9a-fA-F]+)$/)?.[1] ?? null;
 }
 
 export async function updateDockerTags(
   contents: string,
   dockerRegistryClient: DockerRegistryClient,
+  gitHubClient: GitHubClient | null,
   frozenEnvironments: Set<string>,
   _logger: PrefixingLogger,
 ): Promise<string> {
@@ -42,6 +53,7 @@ export async function updateDockerTags(
     trackables,
     lineCounter,
     dockerRegistryClient,
+    gitHubClient,
     logger,
   );
   return stringify();
@@ -57,6 +69,7 @@ function findTrackables(
   const { blocks, globalBlock } = getTopLevelBlocks(doc);
 
   let globalDockerImageRepository: string | null = null;
+  const globalRepoURL = getGitConfigRepoURL(globalBlock, "global", lineCounter);
 
   if (globalBlock?.has("dockerImage")) {
     const dockerImageBlock = globalBlock.get("dockerImage");
@@ -108,6 +121,8 @@ function findTrackables(
       dockerImageBlock,
       "tag",
     );
+    const repoURL =
+      getGitConfigRepoURL(value, key, lineCounter) ?? globalRepoURL;
 
     if (
       trackMutableTag &&
@@ -120,6 +135,7 @@ function findTrackables(
         dockerImageRepository,
         tag: tagScalarTokenAndValue.value,
         trackRange: trackMutableTag.range,
+        repoURL,
         tagScalarTokenWriter: new ScalarTokenWriter(
           tagScalarTokenAndValue.scalarToken,
           doc.schema,
@@ -131,10 +147,68 @@ function findTrackables(
   return trackables;
 }
 
+function getGitConfigRepoURL(
+  block: yaml.YAMLMap.Parsed | null,
+  key: string,
+  lineCounter: yaml.LineCounter,
+): string | null {
+  if (!block?.has("gitConfig")) {
+    return null;
+  }
+  const gitConfigBlock = block.get("gitConfig");
+  if (!yaml.isMap(gitConfigBlock)) {
+    throw new AnnotatedError(
+      `Document has \`${key}.gitConfig\` that is not a map`,
+      {
+        range: gitConfigBlock?.range,
+        lineCounter,
+      },
+    );
+  }
+  return getStringValue(gitConfigBlock, "repoURL");
+}
+
+// True if every candidate tag's commit is in the history of the current tag's commit.
+async function allCandidatesAreAncestorsOfCurrentTag(
+  gitHubClient: GitHubClient,
+  repoURL: string,
+  currentTag: string,
+  candidateTags: string[],
+  logger: PrefixingLogger,
+): Promise<boolean> {
+  const currentCommit = gitCommitFromDockerTag(currentTag);
+  if (!currentCommit || candidateTags.length === 0) {
+    return false;
+  }
+  for (const candidateTag of candidateTags) {
+    const candidateCommit = gitCommitFromDockerTag(candidateTag);
+    if (!candidateCommit) {
+      return false;
+    }
+    try {
+      const isAncestor = await gitHubClient.isAncestor({
+        repoURL,
+        ancestorSHA: candidateCommit,
+        descendantSHA: currentCommit,
+      });
+      if (!isAncestor) {
+        return false;
+      }
+    } catch (e) {
+      logger.warning(
+        `Ignoring error checking if ${candidateCommit} is an ancestor of ${currentCommit} in ${repoURL}: ${e}`,
+      );
+      return false;
+    }
+  }
+  return true;
+}
+
 async function checkTagsAgainstArtifactRegistryAndModifyScalars(
   trackables: Trackable[],
   lineCounter: yaml.LineCounter,
   dockerRegistryClient: DockerRegistryClient,
+  gitHubClient: GitHubClient | null,
   logger: PrefixingLogger,
 ): Promise<void> {
   for (const trackable of trackables) {
@@ -186,6 +260,26 @@ async function checkTagsAgainstArtifactRegistryAndModifyScalars(
       );
       continue;
     }
+
+    // Builds can finish out of order; don't follow the mutable tag back to an older commit.
+    if (
+      gitHubClient &&
+      trackable.repoURL &&
+      trackable.tag.startsWith(prefix) &&
+      (await allCandidatesAreAncestorsOfCurrentTag(
+        gitHubClient,
+        trackable.repoURL,
+        trackable.tag,
+        equivalentTags,
+        logger,
+      ))
+    ) {
+      logger.warning(
+        `for image ${trackable.dockerImageRepository}:${trackable.trackMutableTag}, preserving current tag ${trackable.tag}: the mutable tag points at ${equivalentTags.join(", ")}, which was built from an older commit`,
+      );
+      continue;
+    }
+
     // We can choose *any* of these equivalent triple-dashed tags, and it will
     // select the correct image version.
     //

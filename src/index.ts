@@ -434,6 +434,7 @@ async function processFile(options: {
     contents = await updateDockerTags(
       contents,
       dockerRegistryClient,
+      gitHubClient,
       frozenEnvironments,
       logger,
     );

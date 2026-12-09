@@ -1,0 +1,33 @@
+global:
+  gitConfig:
+    repoURL: https://github.com/example/repo.git
+    path: chart
+
+# The mutable tag moved to an image built from an older commit.
+race:
+  track: race
+  dockerImage:
+    repository: foo
+    tag: race---0000105-2026.12-gaaa105
+
+# The mutable tag moved to an image that a newer build (a revert) shares with
+# an older build.
+revert:
+  track: revert
+  dockerImage:
+    repository: foo
+    tag: revert---0000105-2026.12-gaaa105
+
+# This environment was running a PR build and now tracks main again.
+from-pr:
+  track: from-pr
+  dockerImage:
+    repository: foo
+    tag: pr-1---0000110-2026.12-gbbb110
+
+# The mutable tag moved forward.
+forward:
+  track: forward
+  dockerImage:
+    repository: foo
+    tag: forward---0000105-2026.12-gaaa105
