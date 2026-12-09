@@ -100,6 +100,11 @@ describe("action", () => {
             ],
             "from-pr": ["from-pr", "from-pr---0000104-2026.12-gaaa104"],
             forward: ["forward", "forward---0000107-2026.12-gaaa107"],
+            "null-git-config": [
+              "null-git-config",
+              "null-git-config---0000104-2026.12-gaaa104",
+            ],
+            "no-commit": ["no-commit", "no-commit---0000104-2026.12-gaaa104"],
           }[tag] ?? []
         );
       },
@@ -185,6 +190,12 @@ describe("action", () => {
       expect(tagFor(newContents, "from-pr")).toBe(
         "from-pr---0000104-2026.12-gaaa104",
       );
+      expect(tagFor(newContents, "null-git-config")).toBe(
+        "null-git-config---0000105-2026.12-gaaa105",
+      );
+      expect(tagFor(newContents, "no-commit")).toBe(
+        "no-commit---0000104-2026.12-gaaa104",
+      );
       expect(tagFor(newContents, "forward")).toBe(
         "forward---0000107-2026.12-gaaa107",
       );
@@ -192,6 +203,7 @@ describe("action", () => {
         "aaa104...aaa105",
         "aaa100...aaa105",
         "aaa106...aaa105",
+        "aaa104...aaa105",
         "aaa107...aaa105",
       ]);
     });

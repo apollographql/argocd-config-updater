@@ -156,7 +156,7 @@ lexicographically first.
 
 There is one exception: builds can finish out of order, so the mutable tag can
 briefly point at an image built from an older commit than the one in `tag`. If
-the action has a GitHub token, the section (or `global`) has a
+the action has a `github-token`, the section (or `global`) has a
 `gitConfig.repoURL`, the current `tag` starts with the `trackMutableTag` value
 and `---`, and every `TAG---*` tag on the new image ends in `-g<commit>` for a
 commit in the history of the current tag's commit, then `tag` is left alone

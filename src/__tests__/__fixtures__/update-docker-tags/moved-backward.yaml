@@ -25,6 +25,21 @@ from-pr:
     repository: foo
     tag: pr-1---0000110-2026.12-gbbb110
 
+# A null `gitConfig` here falls back to the global `repoURL`.
+null-git-config:
+  track: null-git-config
+  gitConfig:
+  dockerImage:
+    repository: foo
+    tag: null-git-config---0000105-2026.12-gaaa105
+
+# The current tag doesn't name a commit, so we can't compare.
+no-commit:
+  track: no-commit
+  dockerImage:
+    repository: foo
+    tag: no-commit---0000105
+
 # The mutable tag moved forward.
 forward:
   track: forward

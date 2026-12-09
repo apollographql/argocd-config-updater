@@ -69,7 +69,7 @@ function findTrackables(
   const { blocks, globalBlock } = getTopLevelBlocks(doc);
 
   let globalDockerImageRepository: string | null = null;
-  const globalRepoURL = getGitConfigRepoURL(globalBlock, "global", lineCounter);
+  const globalRepoURL = getGitConfigRepoURL(globalBlock);
 
   if (globalBlock?.has("dockerImage")) {
     const dockerImageBlock = globalBlock.get("dockerImage");
@@ -121,9 +121,6 @@ function findTrackables(
       dockerImageBlock,
       "tag",
     );
-    const repoURL =
-      getGitConfigRepoURL(value, key, lineCounter) ?? globalRepoURL;
-
     if (
       trackMutableTag &&
       trackMutableTag?.value &&
@@ -135,7 +132,7 @@ function findTrackables(
         dockerImageRepository,
         tag: tagScalarTokenAndValue.value,
         trackRange: trackMutableTag.range,
-        repoURL,
+        repoURL: getGitConfigRepoURL(value) ?? globalRepoURL,
         tagScalarTokenWriter: new ScalarTokenWriter(
           tagScalarTokenAndValue.scalarToken,
           doc.schema,
@@ -147,25 +144,14 @@ function findTrackables(
   return trackables;
 }
 
-function getGitConfigRepoURL(
-  block: yaml.YAMLMap.Parsed | null,
-  key: string,
-  lineCounter: yaml.LineCounter,
-): string | null {
-  if (!block?.has("gitConfig")) {
+// Returns null rather than throwing on a malformed `gitConfig`, which only matters for git ref tracking.
+function getGitConfigRepoURL(block: yaml.YAMLMap.Parsed | null): string | null {
+  const gitConfigBlock = block?.get("gitConfig");
+  if (!yaml.isMap(gitConfigBlock)) {
     return null;
   }
-  const gitConfigBlock = block.get("gitConfig");
-  if (!yaml.isMap(gitConfigBlock)) {
-    throw new AnnotatedError(
-      `Document has \`${key}.gitConfig\` that is not a map`,
-      {
-        range: gitConfigBlock?.range,
-        lineCounter,
-      },
-    );
-  }
-  return getStringValue(gitConfigBlock, "repoURL");
+  const repoURL = gitConfigBlock.get("repoURL");
+  return typeof repoURL === "string" ? repoURL : null;
 }
 
 // True if every candidate tag's commit is in the history of the current tag's commit.
@@ -275,7 +261,7 @@ async function checkTagsAgainstArtifactRegistryAndModifyScalars(
       ))
     ) {
       logger.warning(
-        `for image ${trackable.dockerImageRepository}:${trackable.trackMutableTag}, preserving current tag ${trackable.tag}: the mutable tag points at ${equivalentTags.join(", ")}, which was built from an older commit`,
+        `for image ${trackable.dockerImageRepository}:${trackable.trackMutableTag}, preserving current tag ${trackable.tag}: the mutable tag points at ${equivalentTags.join(", ")}, which was not built from a newer commit`,
       );
       continue;
     }

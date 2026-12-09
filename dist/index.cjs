@@ -194755,7 +194755,7 @@ function findTrackables$2(doc, frozenEnvironments, lineCounter) {
     const trackables = [];
     const { blocks, globalBlock } = getTopLevelBlocks(doc);
     let globalDockerImageRepository = null;
-    const globalRepoURL = getGitConfigRepoURL(globalBlock, "global", lineCounter);
+    const globalRepoURL = getGitConfigRepoURL(globalBlock);
     if (globalBlock?.has("dockerImage")) {
         const dockerImageBlock = globalBlock.get("dockerImage");
         if (!isMap(dockerImageBlock)) {
@@ -194789,7 +194789,6 @@ function findTrackables$2(doc, frozenEnvironments, lineCounter) {
         const trackMutableTag = getStringAndScalarTokenFromMap(dockerImageBlock, "trackMutableTag") ??
             getStringAndScalarTokenFromMap(value, "track");
         const tagScalarTokenAndValue = getStringAndScalarTokenFromMap(dockerImageBlock, "tag");
-        const repoURL = getGitConfigRepoURL(value, key, lineCounter) ?? globalRepoURL;
         if (trackMutableTag &&
             trackMutableTag?.value &&
             dockerImageRepository &&
@@ -194799,25 +194798,21 @@ function findTrackables$2(doc, frozenEnvironments, lineCounter) {
                 dockerImageRepository,
                 tag: tagScalarTokenAndValue.value,
                 trackRange: trackMutableTag.range,
-                repoURL,
+                repoURL: getGitConfigRepoURL(value) ?? globalRepoURL,
                 tagScalarTokenWriter: new ScalarTokenWriter(tagScalarTokenAndValue.scalarToken, doc.schema),
             });
         }
     }
     return trackables;
 }
-function getGitConfigRepoURL(block, key, lineCounter) {
-    if (!block?.has("gitConfig")) {
+// Returns null rather than throwing on a malformed `gitConfig`, which only matters for git ref tracking.
+function getGitConfigRepoURL(block) {
+    const gitConfigBlock = block?.get("gitConfig");
+    if (!isMap(gitConfigBlock)) {
         return null;
     }
-    const gitConfigBlock = block.get("gitConfig");
-    if (!isMap(gitConfigBlock)) {
-        throw new AnnotatedError(`Document has \`${key}.gitConfig\` that is not a map`, {
-            range: gitConfigBlock?.range,
-            lineCounter,
-        });
-    }
-    return getStringValue(gitConfigBlock, "repoURL");
+    const repoURL = gitConfigBlock.get("repoURL");
+    return typeof repoURL === "string" ? repoURL : null;
 }
 // True if every candidate tag's commit is in the history of the current tag's commit.
 async function allCandidatesAreAncestorsOfCurrentTag(gitHubClient, repoURL, currentTag, candidateTags, logger) {
@@ -194896,7 +194891,7 @@ async function checkTagsAgainstArtifactRegistryAndModifyScalars$1(trackables, li
             trackable.repoURL &&
             trackable.tag.startsWith(prefix) &&
             (await allCandidatesAreAncestorsOfCurrentTag(gitHubClient, trackable.repoURL, trackable.tag, equivalentTags, logger))) {
-            logger.warning(`for image ${trackable.dockerImageRepository}:${trackable.trackMutableTag}, preserving current tag ${trackable.tag}: the mutable tag points at ${equivalentTags.join(", ")}, which was built from an older commit`);
+            logger.warning(`for image ${trackable.dockerImageRepository}:${trackable.trackMutableTag}, preserving current tag ${trackable.tag}: the mutable tag points at ${equivalentTags.join(", ")}, which was not built from a newer commit`);
             continue;
         }
         // We can choose *any* of these equivalent triple-dashed tags, and it will
@@ -210459,10 +210454,11 @@ async function main() {
         const generatePromotedCommitsMarkdown = getBooleanInput("generate-promoted-commits-markdown");
         const doUpdateGitRefs = getBooleanInput("update-git-refs");
         const doCleanupClosedPrTracking = getBooleanInput("cleanup-closed-pr-tracking");
+        const githubToken = getInput("github-token");
         if (doUpdateGitRefs ||
             generatePromotedCommitsMarkdown ||
-            doCleanupClosedPrTracking) {
-            const githubToken = getInput("github-token");
+            doCleanupClosedPrTracking ||
+            githubToken) {
             const octokit = getOctokit(githubToken, {
                 throttle: {
                     onRateLimit: (retryAfter, options) => {
