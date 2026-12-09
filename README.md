@@ -154,6 +154,14 @@ then it is left alone. Otherwise, it is set to the tag pointing at the same
 version as `trackMutableTag` of the `TAG---*` format which comes
 lexicographically first.
 
+There is one exception: builds can finish out of order, so the mutable tag can
+briefly point at an image built from an older commit than the one in `tag`. If
+the action has a `github-token`, the section (or `global`) has a
+`gitConfig.repoURL`, the current `tag` starts with the `trackMutableTag` value
+and `---`, and every `TAG---*` tag on the new image ends in `-g<commit>` for a
+commit in the history of the current tag's commit, then `tag` is left alone
+until a newer build moves the mutable tag forward.
+
 Like with `trackMutableRef`, this is helpful for making something which can be
 "promoted", but in addition, pointing Kubernetes containers at mutable Docker
 tags isn't very helpful because deployments will not restart just because the

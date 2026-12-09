@@ -194730,7 +194730,14 @@ class AnnotatedError extends Error {
     }
 }
 
-async function updateDockerTags(contents, dockerRegistryClient, frozenEnvironments, _logger) {
+/**
+ * Returns the git commit that a tag like `main---0012345-2026.12-gabcdef` was
+ * built from, or null if the tag doesn't end in `-g<commit>`.
+ */
+function gitCommitFromDockerTag(tag) {
+    return tag.match(/-g([0-9a-fA-F]+)$/)?.[1] ?? null;
+}
+async function updateDockerTags(contents, dockerRegistryClient, gitHubClient, frozenEnvironments, _logger) {
     const logger = _logger.withExtendedPrefix("[trackMutableTag] ");
     const { document, lineCounter, stringify } = parseYAML(contents);
     // If the file is empty (or just whitespace or whatever), that's fine; we
@@ -194741,13 +194748,14 @@ async function updateDockerTags(contents, dockerRegistryClient, frozenEnvironmen
     logger.info("Looking for trackMutableTag");
     const trackables = findTrackables$2(document, frozenEnvironments, lineCounter);
     logger.info("Checking tags against Artifact Registry");
-    await checkTagsAgainstArtifactRegistryAndModifyScalars$1(trackables, lineCounter, dockerRegistryClient, logger);
+    await checkTagsAgainstArtifactRegistryAndModifyScalars$1(trackables, lineCounter, dockerRegistryClient, gitHubClient, logger);
     return stringify();
 }
 function findTrackables$2(doc, frozenEnvironments, lineCounter) {
     const trackables = [];
     const { blocks, globalBlock } = getTopLevelBlocks(doc);
     let globalDockerImageRepository = null;
+    const globalRepoURL = getGitConfigRepoURL(globalBlock);
     if (globalBlock?.has("dockerImage")) {
         const dockerImageBlock = globalBlock.get("dockerImage");
         if (!isMap(dockerImageBlock)) {
@@ -194790,13 +194798,51 @@ function findTrackables$2(doc, frozenEnvironments, lineCounter) {
                 dockerImageRepository,
                 tag: tagScalarTokenAndValue.value,
                 trackRange: trackMutableTag.range,
+                repoURL: getGitConfigRepoURL(value) ?? globalRepoURL,
                 tagScalarTokenWriter: new ScalarTokenWriter(tagScalarTokenAndValue.scalarToken, doc.schema),
             });
         }
     }
     return trackables;
 }
-async function checkTagsAgainstArtifactRegistryAndModifyScalars$1(trackables, lineCounter, dockerRegistryClient, logger) {
+// Returns null rather than throwing on a malformed `gitConfig`, which only matters for git ref tracking.
+function getGitConfigRepoURL(block) {
+    const gitConfigBlock = block?.get("gitConfig");
+    if (!isMap(gitConfigBlock)) {
+        return null;
+    }
+    const repoURL = gitConfigBlock.get("repoURL");
+    return typeof repoURL === "string" ? repoURL : null;
+}
+// True if every candidate tag's commit is in the history of the current tag's commit.
+async function allCandidatesAreAncestorsOfCurrentTag(gitHubClient, repoURL, currentTag, candidateTags, logger) {
+    const currentCommit = gitCommitFromDockerTag(currentTag);
+    if (!currentCommit || candidateTags.length === 0) {
+        return false;
+    }
+    for (const candidateTag of candidateTags) {
+        const candidateCommit = gitCommitFromDockerTag(candidateTag);
+        if (!candidateCommit) {
+            return false;
+        }
+        try {
+            const isAncestor = await gitHubClient.isAncestor({
+                repoURL,
+                ancestorSHA: candidateCommit,
+                descendantSHA: currentCommit,
+            });
+            if (!isAncestor) {
+                return false;
+            }
+        }
+        catch (e) {
+            logger.warning(`Ignoring error checking if ${candidateCommit} is an ancestor of ${currentCommit} in ${repoURL}: ${e}`);
+            return false;
+        }
+    }
+    return true;
+}
+async function checkTagsAgainstArtifactRegistryAndModifyScalars$1(trackables, lineCounter, dockerRegistryClient, gitHubClient, logger) {
     for (const trackable of trackables) {
         const prefix = `${trackable.trackMutableTag}---`;
         const equivalentTags = (await (async () => {
@@ -194838,6 +194884,14 @@ async function checkTagsAgainstArtifactRegistryAndModifyScalars$1(trackables, li
         // reason to create a no-op diff.
         if (equivalentTags.includes(trackable.tag)) {
             logger.info(`for image ${trackable.dockerImageRepository}:${trackable.trackMutableTag}, preserving current tag ${trackable.tag}`);
+            continue;
+        }
+        // Builds can finish out of order; don't follow the mutable tag back to an older commit.
+        if (gitHubClient &&
+            trackable.repoURL &&
+            trackable.tag.startsWith(prefix) &&
+            (await allCandidatesAreAncestorsOfCurrentTag(gitHubClient, trackable.repoURL, trackable.tag, equivalentTags, logger))) {
+            logger.warning(`for image ${trackable.dockerImageRepository}:${trackable.trackMutableTag}, preserving current tag ${trackable.tag}: the mutable tag points at ${equivalentTags.join(", ")}, which was not built from a newer commit`);
             continue;
         }
         // We can choose *any* of these equivalent triple-dashed tags, and it will
@@ -195032,10 +195086,7 @@ function findTrackables(doc, frozenEnvironments) {
                 throw Error(`Document has \`${key}.dockerImage\` that is not a map`);
             }
             const tag = getStringValue(dockerImageBlock, "tag");
-            const gitCommitMatches = tag?.match(/-g([0-9a-fA-F]+)$/);
-            if (gitCommitMatches) {
-                maybeDockerCommit = gitCommitMatches[1];
-            }
+            maybeDockerCommit = tag ? gitCommitFromDockerTag(tag) : null;
         }
         if (trackMutableRef && repoURL && path && refScalarTokenAndValue) {
             trackables.push({
@@ -210403,10 +210454,11 @@ async function main() {
         const generatePromotedCommitsMarkdown = getBooleanInput("generate-promoted-commits-markdown");
         const doUpdateGitRefs = getBooleanInput("update-git-refs");
         const doCleanupClosedPrTracking = getBooleanInput("cleanup-closed-pr-tracking");
+        const githubToken = getInput("github-token");
         if (doUpdateGitRefs ||
             generatePromotedCommitsMarkdown ||
-            doCleanupClosedPrTracking) {
-            const githubToken = getInput("github-token");
+            doCleanupClosedPrTracking ||
+            githubToken) {
             const octokit = getOctokit(githubToken, {
                 throttle: {
                     onRateLimit: (retryAfter, options) => {
@@ -210604,7 +210656,7 @@ async function processFile(options) {
         ret.cleanupChanges = result.changes;
     }
     if (dockerRegistryClient && doUpdateDockerTags) {
-        contents = await updateDockerTags(contents, dockerRegistryClient, frozenEnvironments, logger);
+        contents = await updateDockerTags(contents, dockerRegistryClient, gitHubClient, frozenEnvironments, logger);
     }
     if (graphArtifactRegistryClient && doUpdateGraphArtifactRefs) {
         contents = await updateGraphArtifactRefs(contents, graphArtifactRegistryClient, frozenEnvironments, logger);

@@ -13,6 +13,7 @@ import {
   parseYAML,
 } from "./yaml.js";
 import { PrefixingLogger } from "./log.js";
+import { gitCommitFromDockerTag } from "./update-docker-tags.js";
 
 export interface Trackable {
   trackMutableRef: string;
@@ -114,11 +115,7 @@ export function findTrackables(
       }
 
       const tag = getStringValue(dockerImageBlock, "tag");
-
-      const gitCommitMatches = tag?.match(/-g([0-9a-fA-F]+)$/);
-      if (gitCommitMatches) {
-        maybeDockerCommit = gitCommitMatches[1];
-      }
+      maybeDockerCommit = tag ? gitCommitFromDockerTag(tag) : null;
     }
 
     if (trackMutableRef && repoURL && path && refScalarTokenAndValue) {

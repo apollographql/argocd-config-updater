@@ -85,12 +85,13 @@ async function main(): Promise<void> {
     const doCleanupClosedPrTracking = core.getBooleanInput(
       "cleanup-closed-pr-tracking",
     );
+    const githubToken = core.getInput("github-token");
     if (
       doUpdateGitRefs ||
       generatePromotedCommitsMarkdown ||
-      doCleanupClosedPrTracking
+      doCleanupClosedPrTracking ||
+      githubToken
     ) {
-      const githubToken = core.getInput("github-token");
       const octokit = github.getOctokit(
         githubToken,
         {
@@ -434,6 +435,7 @@ async function processFile(options: {
     contents = await updateDockerTags(
       contents,
       dockerRegistryClient,
+      gitHubClient,
       frozenEnvironments,
       logger,
     );
